@@ -1,0 +1,9 @@
+﻿Carrier,street_loa_diff,diff_prorated,min_admin_fees,min_admin_fees_prorated,max_admin_fees,max_admin_fees_prorated,marketing_fees,marketing_fees_prorated
+Unitedhealthcare,113,TRUE,88,FALSE,200,FALSE,,
+Molina,113,TRUE,162.5,FALSE,225,FALSE,,
+Anthem,113,TRUE,132.5,FALSE,215,FALSE,125,
+Humana,113,TRUE,114,FALSE,190,FALSE,150,
+Cigna,113,TRUE,112.5,FALSE,255,FALSE,100,
+Wellcare,113,TRUE,108,FALSE,465,FALSE,100,
+Devoted,113,TRUE,156,FALSE,175,FALSE,,
+Aetna,113,TRUE,200,FALSE,225,FALSE,,
