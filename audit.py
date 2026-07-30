@@ -1,6 +1,14 @@
 import numpy as np
 import pandas as pd
 
+# ================= CONFIG =================
+# Change this and re-run to audit a different year.
+YEAR = 2026
+GRID_FILES = {2025: "grids/grid_2025.csv", 2026: "grids/grid_2026.csv"}
+grid_file = GRID_FILES[YEAR]
+OUTPUT_DIR = "output"
+# ============================================
+
 # Custom Functions
 def apply_proration(value, is_prorated, fraction):
     return np.where(is_prorated, value * fraction, value)
@@ -15,9 +23,9 @@ def get_status(row):
 # ***************************************
 
 # Load Data
-df = pd.read_csv("running_statement.csv")
-grid = pd.read_csv("grid_2026.csv")
-roster = pd.read_csv("roster.csv")
+df = pd.read_csv("data/running_statement.csv")
+grid = pd.read_csv(grid_file)
+roster = pd.read_csv("data/roster.csv")
 
 # Preview
 #print(df.head())
@@ -35,6 +43,8 @@ df['Amount'] = pd.to_numeric(df['Amount'], errors='coerce')
 grid['street_loa_diff'] = pd.to_numeric(grid['street_loa_diff'], errors='coerce')
 grid['min_admin_fees'] = pd.to_numeric(grid['min_admin_fees'], errors='coerce')
 grid['max_admin_fees'] = pd.to_numeric(grid['max_admin_fees'], errors='coerce')
+if 'marketing_fees' in grid.columns:
+    grid['marketing_fees'] = pd.to_numeric(grid['marketing_fees'], errors='coerce')
 
 # Standardize Agent Names
 df.loc[df['Agent'].str.contains("Martin, Michael E", case=False, na=False),'Agent'] = "Martin, Michael"
@@ -74,20 +84,23 @@ df['consistent_policy'] = df.groupby(['Agent', 'Policy Holder'])['Carrier Policy
 # Filter needed rows only (1/2)
 df = df[df['Agency'].str.contains("LHG|URH", case=False, na=False)]
 df = df[~df['Pay Type'].str.contains("REN", case=False, na=False)]
-df = df[df['Effective Date'].dt.year == 2026]
+df = df[df['Effective Date'].dt.year == YEAR]
 #df = df[df['Effective Date'].dt.quarter == 1]
 
 # Before merging with -> show carriers/agents that don't match yet
 unmatched_carriers = df[~df['Carrier'].isin(grid['Carrier'])]
-#print(" ***Carriers in running statement but not in grid***")
-#print(unmatched_carriers['Carrier'].value_counts(), "\n")
+print(" ***Carriers in running statement but not in grid***")
+print(unmatched_carriers['Carrier'].value_counts(), "\n")
 # Export Unmatched carriers
 unmatched_carriers = unmatched_carriers['Carrier'].value_counts().reset_index()
-unmatched_carriers.to_csv("unmatched_carriers.csv", index=False)
+unmatched_carriers.to_csv(f"{OUTPUT_DIR}/unmatched_carriers_{YEAR}.csv", index=False)
 
 unmatched_agents = df[~df['Agent'].isin(roster['Agent'])]
 print("\n","***Agents in running statement but not in roster***")
 print(unmatched_agents['Agent'].value_counts(), "\n")
+# Export Unmatched agents
+unmatched_agents = unmatched_agents['Agent'].value_counts().reset_index()
+unmatched_agents.to_csv(f"{OUTPUT_DIR}/unmatched_agents_{YEAR}.csv", index=False)
 
 # Merge with grid & roster
 df = df.merge(grid, on='Carrier', how='inner')
@@ -112,14 +125,28 @@ df_grp['Amount'] = np.where((df_grp['Amount'] > -1) & (df_grp['Amount'] < 1), 0,
 # Add new columns to df_grp
 df_grp['eff_month'] = df_grp['Effective Date'].dt.month
 df_grp['prorate_fraction'] = (12 - df_grp['eff_month'] + 1) / 12
-df_grp['street_loa_diff_final'] = (
-    apply_proration(df_grp['street_loa_diff'], df_grp['diff_prorated'], df_grp['prorate_fraction']))
+
+# Fee columns that apply the same way to BOTH min_accept and max_accept
+# (unlike admin fees, which have separate min/max columns in the grid).
+# Each entry is (value column, its paired "is this prorated" flag column).
+# marketing_fees only exists in some years' grid files (2025 has it, 2026 doesn't),
+# so it's only added to the list when the loaded grid actually has it.
+SHARED_FEE_COLUMNS = [('street_loa_diff', 'diff_prorated')]
+if 'marketing_fees' in grid.columns:
+    SHARED_FEE_COLUMNS.append(('marketing_fees', 'marketing_fees_prorated'))
+
+shared_fee_final = 0
+for value_col, prorated_col in SHARED_FEE_COLUMNS:
+    df_grp[value_col + '_final'] = apply_proration(
+        df_grp[value_col], df_grp[prorated_col], df_grp['prorate_fraction'])
+    shared_fee_final = shared_fee_final + df_grp[value_col + '_final']
+
 df_grp['min_admin_fees_final'] = (
     apply_proration(df_grp['min_admin_fees'], df_grp['min_admin_fees_prorated'], df_grp['prorate_fraction']))
 df_grp['max_admin_fees_final'] = (
     apply_proration(df_grp['max_admin_fees'], df_grp['max_admin_fees_prorated'], df_grp['prorate_fraction']))
-df_grp['min_accept'] = df_grp['street_loa_diff_final'] + df_grp['min_admin_fees_final']
-df_grp['max_accept'] = df_grp['street_loa_diff_final'] + df_grp['max_admin_fees_final']
+df_grp['min_accept'] = shared_fee_final + df_grp['min_admin_fees_final']
+df_grp['max_accept'] = shared_fee_final + df_grp['max_admin_fees_final']
 df_grp['min_missing'] = df_grp['min_accept'] - df_grp['Amount']
 df_grp['max_missing'] = df_grp['max_accept'] - df_grp['Amount']
 df_grp['status'] = df_grp.apply(get_status, axis=1)
@@ -136,14 +163,22 @@ df_grp['min_missing'] = np.where(df_grp['min_missing'] < 0, 0, df_grp['min_missi
 # Drop Unneeded columns
 df_grp = df_grp.drop(columns=['For','Notes'])
 df_grp = df_grp.drop(columns=['consistent_carrier','consistent_eff_date','consistent_policy'])
-df_grp = df_grp.drop(columns=['has_ignored','eff_month','prorate_fraction', 'diff_prorated', 'min_admin_fees_prorated', 'max_admin_fees_prorated'])
+df_grp = df_grp.drop(columns=['has_ignored','eff_month','prorate_fraction'])
+# Drop all the "_prorated" flag columns (diff_prorated, min/max_admin_fees_prorated,
+# marketing_fees_prorated if present) - they've already done their job in apply_proration above.
+df_grp = df_grp.drop(columns=[c for c in df_grp.columns if c.endswith('_prorated')])
 
 # Re-order columns in final output
-df_grp = df_grp[['Agent', 'Policy Holder', 'Effective Date', 'Amount', 'Carrier', 'Post Date', 'Pay Out Date',
-                 'Agency', 'Agent NPN', 'Carrier Policy ID', 'MBI', 'Plan Type', 'Term Date', 'Contract',
-                 'has_chargeback', 'street_loa_diff', 'street_loa_diff_final', 'min_admin_fees', 'min_admin_fees_final',
-                 'max_admin_fees', 'max_admin_fees_final', 'min_accept', 'max_accept',
-                 'min_missing', 'max_missing', 'status']]
+base_cols = ['Agent', 'Policy Holder', 'Effective Date', 'Amount', 'Carrier', 'Post Date', 'Pay Out Date',
+             'Agency', 'Agent NPN', 'Carrier Policy ID', 'MBI', 'Plan Type', 'Term Date', 'Contract',
+             'has_chargeback']
+fee_cols = []
+for value_col, _ in SHARED_FEE_COLUMNS:
+    fee_cols += [value_col, value_col + '_final']
+fee_cols += ['min_admin_fees', 'min_admin_fees_final', 'max_admin_fees', 'max_admin_fees_final']
+tail_cols = ['min_accept', 'max_accept', 'min_missing', 'max_missing', 'status']
+
+df_grp = df_grp[base_cols + fee_cols + tail_cols]
 
 # Sort the final output
 df_grp_sorted = df_grp.sort_values(by='min_missing', ascending=False)
@@ -157,6 +192,8 @@ df_grp_sorted[numeric_cols] = df_grp_sorted[numeric_cols].round(2)
 new_names_dict = {'has_chargeback':'Has Chargeback',
                   'street_loa_diff':'Comm Diff\n(Before Proration)',
                   'street_loa_diff_final':'Comm Diff\n(After Proration)',
+                  'marketing_fees':'Marketing Fees\n(Before Proration)',
+                  'marketing_fees_final':'Marketing Fees\n(After Proration)',
                   'min_admin_fees':'Min Admin Fees\n(Before Proration)',
                   'min_admin_fees_final':'Min Admin Fees\n(After Proration)',
                   'max_admin_fees':'Max Admin Fees\n(Before Proration)',
@@ -170,7 +207,7 @@ new_names_dict = {'has_chargeback':'Has Chargeback',
 df_grp_sorted = df_grp_sorted.rename(columns = new_names_dict)
 
 # Export cleaned file
-df_grp_sorted.to_csv("audit_output.csv", index=False)
+df_grp_sorted.to_csv(f"{OUTPUT_DIR}/audit_output_{YEAR}.csv", index=False)
 
 # Summary Stats
 between_count = len(df_grp[df_grp['status'] == 'Between min & max'])
